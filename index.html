@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mon Trading App</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#131722">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  body { margin:0; background:#131722; color:#d1d4dc; font-family:Arial,sans-serif; }
+  #bar { padding:8px; display:flex; gap:6px; align-items:center; }
+  button { background:#2a2e39; color:#d1d4dc; border:0; padding:8px 12px; border-radius:4px; cursor:pointer; }
+  button.on { background:#2962ff; color:#fff; }
+  #chart { width:100%; height:calc(100vh - 50px); }
+</style>
+</head>
+<body>
+<div id="bar">
+  <b>BTC/USDT</b>
+  <button data-i="1m" class="on">1m</button>
+  <button data-i="5m">5m</button>
+  <button data-i="15m">15m</button>
+  <span id="price"></span>
+</div>
+<div id="chart"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.1.3/lightweight-charts.standalone.production.js"></script>
+<script>
+const SYMBOL = "BTCUSDT";
+let interval = "1m", ws;
+
+const chart = LightweightCharts.createChart(document.getElementById("chart"), {
+  layout: { background: { color: "#131722" }, textColor: "#d1d4dc" },
+  grid: { vertLines: { color: "#1e222d" }, horzLines: { color: "#1e222d" } },
+  timeScale: { timeVisible: true, secondsVisible: false },
+  autoSize: true
+});
+const series = chart.addCandlestickSeries({
+  upColor: "#26a69a", downColor: "#ef5350",
+  wickUpColor: "#26a69a", wickDownColor: "#ef5350", borderVisible: false
+});
+
+async function load() {
+  if (ws) ws.close();
+  const r = await fetch(`https://api.binance.com/api/v3/klines?symbol=${SYMBOL}&interval=${interval}&limit=500`);
+  const data = await r.json();
+  series.setData(data.map(k => ({
+    time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4]
+  })));
+  ws = new WebSocket(`wss://stream.binance.com:9443/ws/${SYMBOL.toLowerCase()}@kline_${interval}`);
+  ws.onmessage = e => {
+    const k = JSON.parse(e.data).k;
+    series.update({ time: k.t / 1000, open: +k.o, high: +k.h, low: +k.l, close: +k.c });
+    document.getElementById("price").textContent = " " + (+k.c).toFixed(2);
+  };
+}
+
+document.querySelectorAll("button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("button").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  interval = b.dataset.i;
+  load();
+});
+load();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
