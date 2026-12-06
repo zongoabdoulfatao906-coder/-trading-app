@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Edge">
+<title>Edge</title>
+<style>
+  :root { --bg:#0b0e11; --p:#161a1f; --p2:#222831; --t:#e6e8ea; --m:#7d8590; --up:#2ebd85; --dn:#f6465d; --bl:#4da3ff; }
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:var(--bg); color:var(--t); font-family:-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body { display:flex; flex-direction:column; padding-top:env(safe-area-inset-top,0); padding-bottom:env(safe-area-inset-bottom,0); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:8px 12px 2px; gap:8px; }
+  #sym { background:var(--p); color:var(--t); border:0; border-radius:8px; padding:8px 10px; width:120px; font-size:16px; font-weight:700; text-transform:uppercase; }
+  #price { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; }
+  #chg { font-size:13px; margin-left:6px; }
+  .row { display:flex; gap:6px; padding:4px 12px; overflow-x:auto; }
+  .row button { background:var(--p); color:var(--m); border:0; border-radius:8px; padding:7px 12px; font-size:14px; white-space:nowrap; }
+  .row button.on { background:var(--p2); color:var(--t); }
+  #chart { flex:1; min-height:120px; }
+  #panel { height:36%; background:var(--p); border-top:1px solid var(--p2); display:flex; flex-direction:column; }
+  #tabs { display:flex; border-bottom:1px solid var(--p2); }
+  #tabs button { flex:1; background:none; border:0; color:var(--m); padding:10px 0; font-size:14px; }
+  #tabs button.on { color:var(--t); box-shadow:inset 0 -2px 0 var(--bl); }
+  #body { flex:1; overflow-y:auto; padding:10px 12px; font-size:14px; }
+  .it { display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--p2); }
+  .buy { color:var(--up); } .sell { color:var(--dn); } .mut { color:var(--m); font-size:12px; }
+  .f { display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+  .f input,.f select { background:var(--bg); color:var(--t); border:1px solid var(--p2); border-radius:8px; padding:9px; font-size:16px; flex:1; min-width:80px; }
+  .f button,.x { background:var(--bl); color:#06121f; border:0; border-radius:8px; padding:9px 14px; font-weight:700; font-size:14px; }
+  .x { background:var(--p2); color:var(--m); padding:5px 10px; }
+  #toast { position:fixed; left:12px; right:12px; top:calc(env(safe-area-inset-top,0) + 10px); background:#2a3340; border-left:4px solid var(--bl); padding:12px; border-radius:8px; display:none; z-index:9; font-weight:600; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<header>
+  <input id="sym" list="pairs" value="BTCUSDT" autocapitalize="characters" autocomplete="off">
+  <datalist id="pairs"><option>BTCUSDT<option>ETHUSDT<option>BNBUSDT<option>SOLUSDT<option>XRPUSDT<option>DOGEUSDT<option>ADAUSDT<option>AVAXUSDT<option>LINKUSDT<option>TONUSDT<option>PEPEUSDT<option>PAXGUSDT</datalist>
+  <div><span id="price">--</span><span id="chg"></span></div>
+</header>
+<div class="row" id="tf"></div>
+<div id="chart"></div>
+<div id="panel">
+  <div id="tabs"></div>
+  <div id="body"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+const LS = { get:(k,d)=>{ try{ return JSON.parse(localStorage.getItem(k))??d }catch(e){ return d } }, set:(k,v)=>{ try{ localStorage.setItem(k,JSON.stringify(v)) }catch(e){} } };
+const $ = id => document.getElementById(id);
+const fmt = n => (+n).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:n<1?6:2});
+
+let sym = LS.get('sym','BTCUSDT'), tf = LS.get('tf','5m'), tab = 'Signaux';
+let candles=[], signals=[], ws=null, alerts=LS.get('alerts',[]), journal=LS.get('journal',[]), lines={}, lastSigTime=0;
+const TFS=['1m','3m','5m','15m','1h','4h','1d'];
+$('sym').value = sym;
+
+const chart = LightweightCharts.createChart($('chart'),{
+  layout:{background:{color:'#0b0e11'},textColor:'#7d8590'},
+  grid:{vertLines:{color:'#161a1f'},horzLines:{color:'#161a1f'}},
+  rightPriceScale:{borderColor:'#222831'}, timeScale:{borderColor:'#222831',timeVisible:true}, autoSize:true
+});
+const cs = chart.addCandlestickSeries({upColor:'#2ebd85',downColor:'#f6465d',borderVisible:false,wickUpColor:'#2ebd85',wickDownColor:'#f6465d'});
+const es = chart.addLineSeries({color:'#4da3ff',lineWidth:2,priceLineVisible:false});
+
+function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; setTimeout(()=>t.style.display='none',5000);
+  try{ navigator.vibrate&&navigator.vibrate([200,100,200]); }catch(e){}
+  try{ const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(); o.connect(a.destination); o.frequency.value=880; o.start(); setTimeout(()=>o.stop(),250);}catch(e){}
+  try{ window.Notification&&Notification.permission==='granted'&&new Notification(m);}catch(e){} }
+
+function ema(d,n=50){ const k=2/(n+1),o=[]; let e=0; d.forEach((c,i)=>{ if(i<n-1) return; e=i===n-1?d.slice(0,n).reduce((s,x)=>s+x.close,0)/n:c.close*k+e*(1-k); o.push({time:c.time,value:e}); }); return o; }
+
+function detect(d,em){
+  const m={}; em.forEach(x=>m[x.time]=x.value); const out=[];
+  for(let i=51;i<d.length-1;i++){
+    const k=d[i],p=d[i-1],r=k.high-k.low; if(r<=0) continue;
+    const body=Math.abs(k.close-k.open), up=k.high-Math.max(k.open,k.close), lo=Math.min(k.open,k.close)-k.low, e=m[k.time]; let s=null;
+    if(e&&k.low<=e&&k.close>e&&lo>=r*.4) s=['buy','Rejet EMA50'];
+    else if(e&&k.high>=e&&k.close<e&&up>=r*.4) s=['sell','Rejet EMA50'];
+    else if(lo>=r*.6&&body<=r*.3) s=['buy','Pin bar'];
+    else if(up>=r*.6&&body<=r*.3) s=['sell','Pin bar'];
+    else if(k.close>k.open&&p.close<p.open&&k.close>p.open&&k.open<p.close) s=['buy','Avalement'];
+    else if(k.close<k.open&&p.close>p.open&&k.close<p.open&&k.open>p.close) s=['sell','Avalement'];
+    if(s) out.push({time:k.time,side:s[0],txt:s[1],price:k.close});
+  }
+  return out;
+}
+
+function refresh(notify){
+  const em=ema(candles); es.setData(em);
+  signals=detect(candles,em);
+  cs.setMarkers(signals.map(s=>({time:s.time,position:s.side==='buy'?'belowBar':'aboveBar',color:s.side==='buy'?'#2ebd85':'#f6465d',shape:s.side==='buy'?'arrowUp':'arrowDown',text:s.txt})));
+  const l=signals[signals.length-1];
+  if(notify&&l&&l.time>lastSigTime&&l.time===candles[candles.length-2].time) toast((l.side==='buy'?'ACHAT ':'VENTE ')+sym+' '+tf+' : '+l.txt);
+  if(l) lastSigTime=Math.max(lastSigTime,l.time);
+  if(tab==='Signaux') render();
+}
+
+function drawLines(){
+  Object.values(lines).forEach(l=>{ try{cs.removePriceLine(l)}catch(e){} }); lines={};
+  alerts.filter(a=>a.sym===sym).forEach(a=>{ lines[a.id]=cs.createPriceLine({price:a.price,color:'#f0b90b',lineWidth:1,lineStyle:2,title:'Alerte'}); });
+}
+
+async function load(){
+  if(ws){ ws.onclose=null; ws.close(); }
+  try{
+    const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=500`);
+    const raw=await r.json(); if(!Array.isArray(raw)) throw 0;
+    candles=raw.map(k=>({time:k[0]/1000,open:+k[1],high:+k[2],low:+k[3],close:+k[4]}));
+    cs.setData(candles); lastSigTime=0; refresh(false); drawLines(); chart.timeScale().scrollToRealTime(); live(); stats();
+  }catch(e){ $('price').textContent='Paire inconnue'; }
+}
+
+async function stats(){ try{ const r=await (await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${sym}`)).json(); const c=+r.priceChangePercent; $('chg').textContent=(c>=0?'+':'')+c.toFixed(2)+'%'; $('chg').className=c>=0?'buy':'sell'; }catch(e){} }
+
+function live(){
+  ws=new WebSocket(`wss://data-stream.binance.vision/ws/${sym.toLowerCase()}@kline_${tf}`);
+  ws.onmessage=m=>{
+    const k=JSON.parse(m.data).k, c={time:k.t/1000,open:+k.o,high:+k.h,low:+k.l,close:+k.c}, L=candles[candles.length-1];
+    if(c.time===L.time) candles[candles.length-1]=c; else candles.push(c);
+    cs.update(c); const em=ema(candles); es.update(em[em.length-1]);
+    $('price').textContent=fmt(c.close); $('price').className=c.close>=c.open?'buy':'sell';
+    checkAlerts(c.close); if(k.x) refresh(true);
+  };
+  ws.onclose=()=>setTimeout(live,2000);
+}
+
+function checkAlerts(p){
+  const hit=alerts.filter(a=>a.sym===sym&&((a.dir==='up'&&p>=a.price)||(a.dir==='dn'&&p<=a.price)));
+  if(!hit.length) return;
+  hit.forEach(a=>toast('ALERTE '+sym+' : '+fmt(a.price)+' atteint'));
+  alerts=alerts.filter(a=>!hit.includes(a)); LS.set('alerts',alerts); drawLines(); if(tab==='Alertes') render();
+}
+
+// Onglets
+const TABS=['Signaux','Alertes','Journal'];
+TABS.forEach(t=>{ const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{tab=t;render();}; $('tabs').appendChild(b); });
+TFS.forEach(t=>{ const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{tf=t;LS.set('tf',t);mark();load();}; $('tf').appendChild(b); });
+function mark(){ [...$('tf').children].forEach(b=>b.className=b.textContent===tf?'on':''); }
+
+$('sym').onchange=e=>{ sym=e.target.value.toUpperCase().replace(/[\/\s]/g,''); e.target.value=sym; LS.set('sym',sym); load(); };
+
+function render(){
+  [...$('tabs').children].forEach(b=>b.className=b.textContent===tab?'on':'');
+  const b=$('body');
+  if(tab==='Signaux'){
+    const s=signals.slice(-15).reverse();
+    b.innerHTML=(s.length?s:[]).map(x=>`<div class="it"><span class="${x.side}">${x.side==='buy'?'ACHAT':'VENTE'} · ${x.txt}</span><span class="mut">${fmt(x.price)} · ${new Date(x.time*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}</span></div>`).join('')||'<span class="mut">Aucun signal sur les 500 dernières bougies.</span>';
+  }
+  if(tab==='Alertes'){
+    b.innerHTML=`<div class="f"><input id="ap" type="number" inputmode="decimal" placeholder="Prix"><button id="aa">Ajouter</button></div>`+
+      alerts.map(a=>`<div class="it"><span>${a.sym} ${a.dir==='up'?'≥':'≤'} ${fmt(a.price)}</span><button class="x" data-d="${a.id}">Suppr.</button></div>`).join('');
+    $('aa').onclick=()=>{ const p=+$('ap').value; if(!p) return; const cur=candles[candles.length-1].close;
+      alerts.push({id:Date.now(),sym,price:p,dir:p>=cur?'up':'dn'}); LS.set('alerts',alerts); drawLines(); render();
+      try{ window.Notification&&Notification.permission==='default'&&Notification.requestPermission(); }catch(e){} };
+    b.querySelectorAll('[data-d]').forEach(x=>x.onclick=()=>{ alerts=alerts.filter(a=>a.id!=x.dataset.d); LS.set('alerts',alerts); drawLines(); render(); });
+  }
+  if(tab==='Journal'){
+    const pn=j=>(j.side==='buy'?1:-1)*(j.out-j.inn)/j.inn*100, w=journal.filter(j=>pn(j)>0).length, tot=journal.reduce((s,j)=>s+pn(j),0);
+    b.innerHTML=`<div class="f"><select id="js"><option value="buy">Achat</option><option value="sell">Vente</option></select><input id="ji" type="number" inputmode="decimal" placeholder="Entrée"><input id="jo" type="number" inputmode="decimal" placeholder="Sortie"><button id="ja">Noter</button></div>`+
+      (journal.length?`<div class="mut" style="margin-bottom:6px">${journal.length} trades · ${Math.round(w/journal.length*100)}% gagnants · total ${tot.toFixed(2)}%</div>`:'')+
+      journal.slice().reverse().map(j=>`<div class="it"><span>${j.sym} ${j.side==='buy'?'Achat':'Vente'} ${fmt(j.inn)} → ${fmt(j.out)}</span><span class="${pn(j)>=0?'buy':'sell'}">${pn(j).toFixed(2)}% <button class="x" data-j="${j.id}">×</button></span></div>`).join('');
+    $('ja').onclick=()=>{ const i=+$('ji').value,o=+$('jo').value; if(!i||!o) return; journal.push({id:Date.now(),sym,side:$('js').value,inn:i,out:o}); LS.set('journal',journal); render(); };
+    b.querySelectorAll('[data-j]').forEach(x=>x.onclick=()=>{ journal=journal.filter(j=>j.id!=x.dataset.j); LS.set('journal',journal); render(); });
+  }
+}
+mark(); render(); load(); setInterval(stats,30000);
+</script>
+</body>
+</html>
